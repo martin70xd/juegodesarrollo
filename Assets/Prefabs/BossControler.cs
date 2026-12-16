@@ -1,5 +1,7 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.SceneManagement; // Necesario para cambiar a la escena de créditos
 
 public class BossController : MonoBehaviour
 {
@@ -15,17 +17,21 @@ public class BossController : MonoBehaviour
     public Transform jugador;
     public GameObject prefabBala;
     public Transform puntoDisparo;
+    public Slider barraVidaUI;
+    public GameObject pantallaVictoriaUI; // Arrastra aquí tu PantallaVictoria del Canvas
 
     [Header("3. Estadísticas y Tiempos")]
     public float vidaMaxima = 200f;
     public float tiempoEntreAtaques = 2.0f;
-    public float anchoArenaCortina = 10f; // Ajusta esto al ancho de tu sala para el ataque de cortina
+    public float anchoArenaCortina = 10f;
+    public string nombreEscenaCreditos = "Creditos"; // Nombre exacto de tu escena de créditos
 
     [Header("4. Sonido")]
     [Tooltip("Segundos mínimos entre sonidos de disparo para que el patrón rápido no sature")]
     public float espaciadoSonidoDisparo = 0.12f;
 
     private float vidaActual;
+    private bool estaMuerto = false;
     private SpriteRenderer spriteRenderer;
     private float proximoSonidoDisparo;
 
@@ -34,29 +40,36 @@ public class BossController : MonoBehaviour
         spriteRenderer = GetComponent<SpriteRenderer>();
         vidaActual = vidaMaxima;
 
-        // Empieza mirando de frente
+        if (barraVidaUI != null)
+        {
+            barraVidaUI.maxValue = vidaMaxima;
+            barraVidaUI.value = vidaMaxima;
+        }
+
+        if (pantallaVictoriaUI != null)
+        {
+            pantallaVictoriaUI.SetActive(false);
+        }
+
         if (spriteFrente != null)
         {
             spriteRenderer.sprite = spriteFrente;
         }
 
-        // Busca al jugador automáticamente si olvidaste arrastrarlo en el Inspector
         if (jugador == null && GameObject.FindGameObjectWithTag("Player") != null)
         {
             jugador = GameObject.FindGameObjectWithTag("Player").transform;
         }
 
-        // Arranca el bucle de ataques
         StartCoroutine(RutinaDeCombate());
     }
 
     void Update()
     {
-        if (jugador == null) return;
+        if (jugador == null || estaMuerto) return;
         MirarAlJugador();
     }
 
-    // Cambia entre los 3 sprites dependiendo de la posición X del jugador
     void MirarAlJugador()
     {
         float diferenciaX = jugador.position.x - transform.position.x;
@@ -75,12 +88,11 @@ public class BossController : MonoBehaviour
         }
     }
 
-    // Elige un ataque al azar, lo ejecuta y espera antes del siguiente
     IEnumerator RutinaDeCombate()
     {
-        yield return new WaitForSeconds(1.5f); // Pausa inicial antes de empezar a disparar
+        yield return new WaitForSeconds(1.5f);
 
-        while (vidaActual > 0)
+        while (vidaActual > 0 && !estaMuerto)
         {
             if (jugador != null)
             {
@@ -104,13 +116,14 @@ public class BossController : MonoBehaviour
         }
     }
 
-    // PATRÓN 1: Espiral giratoria
     IEnumerator AtaqueEspiral(int totalBalas, float velocidadGiro)
     {
         float anguloActual = 0f;
 
         for (int i = 0; i < totalBalas; i++)
         {
+            if (estaMuerto) yield break; // Corta el ataque si muere a mitad de la espiral
+
             Instantiate(prefabBala, puntoDisparo.position, Quaternion.Euler(0, 0, anguloActual));
             SonarDisparoRapido();
             anguloActual += velocidadGiro;
@@ -118,13 +131,13 @@ public class BossController : MonoBehaviour
         }
     }
 
-    // PATRÓN 2: Escopeta con dispersión y velocidades variadas hacia el jugador
     IEnumerator AtaqueEscopetaCaotica(int cantidadBalas, float dispersionAngulo)
     {
+        if (estaMuerto) yield break;
+
         Vector2 dir = (jugador.position - puntoDisparo.position).normalized;
         float anguloCentral = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
 
-        // Las 12 balas salen en el mismo instante: un solo estruendo de escopeta
         AudioManager.Instancia?.SonarDisparoFuerte();
 
         for (int i = 0; i < cantidadBalas; i++)
@@ -132,7 +145,6 @@ public class BossController : MonoBehaviour
             float anguloAleatorio = anguloCentral + Random.Range(-dispersionAngulo / 2f, dispersionAngulo / 2f);
             GameObject nuevaBala = Instantiate(prefabBala, puntoDisparo.position, Quaternion.Euler(0, 0, anguloAleatorio));
 
-            // Variar la velocidad de cada bala para que la nube se estire
             BalaJefe scriptBala = nuevaBala.GetComponent<BalaJefe>();
             if (scriptBala != null)
             {
@@ -143,19 +155,18 @@ public class BossController : MonoBehaviour
         yield return new WaitForSeconds(0.4f);
     }
 
-    // PATRÓN 3: Cortina horizontal con un hueco seguro para pasar
     IEnumerator AtaqueCortinaConHueco(int columnas, float anchoArena)
     {
+        if (estaMuerto) yield break;
+
         int columnaSegura = Random.Range(2, columnas - 2);
         float espacioEntreBalas = anchoArena / columnas;
         float inicioX = puntoDisparo.position.x - (anchoArena / 2f);
 
-        // La cortina sale entera de golpe: un solo sonido de barrido
         AudioManager.Instancia?.SonarCortina();
 
         for (int i = 0; i < columnas; i++)
         {
-            // Deja 2 espacios vacíos seguidos para que el jugador pueda pasar
             if (i == columnaSegura || i == columnaSegura + 1) continue;
 
             Vector3 posicionSalida = new Vector3(inicioX + (i * espacioEntreBalas), puntoDisparo.position.y, 0);
@@ -165,9 +176,6 @@ public class BossController : MonoBehaviour
         yield return new WaitForSeconds(0.6f);
     }
 
-    // Sonido del disparo para los patrones de fuego rápido (espiral).
-    // Suena como mucho cada "espaciadoSonidoDisparo" segundos para que no se
-    // convierta en una pared de ruido cuando salen balas cada 0.05s.
     void SonarDisparoRapido()
     {
         if (Time.time < proximoSonidoDisparo) return;
@@ -176,15 +184,43 @@ public class BossController : MonoBehaviour
         AudioManager.Instancia?.SonarDisparo();
     }
 
-    // Llamar a esta función cuando las balas del jugador golpeen al jefe
     public void RecibirDano(float cantidad)
     {
+        if (estaMuerto) return;
+
         vidaActual -= cantidad;
+
+        if (barraVidaUI != null)
+        {
+            barraVidaUI.value = vidaActual;
+        }
 
         if (vidaActual <= 0)
         {
-            Debug.Log("¡Jefe derrotado!");
-            Destroy(gameObject);
+            StartCoroutine(SecuenciaVictoria());
         }
     }
+
+    // Secuencia al derrotar al jefe: oculta al jefe, muestra victoria y espera 3 segundos
+    IEnumerator SecuenciaVictoria()
+{
+    estaMuerto = true;
+    StopAllCoroutines();
+
+    if (barraVidaUI != null) barraVidaUI.gameObject.SetActive(false);
+    if (spriteRenderer != null) spriteRenderer.enabled = false;
+
+    Collider2D col = GetComponent<Collider2D>();
+    if (col != null) col.enabled = false;
+
+    if (pantallaVictoriaUI != null)
+    {
+        pantallaVictoriaUI.SetActive(true);
+    }
+
+    yield return new WaitForSecondsRealtime(3f);
+
+    Time.timeScale = 1f;
+    SceneManager.LoadScene(nombreEscenaCreditos.Trim());
+}
 }
